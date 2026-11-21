@@ -90,7 +90,7 @@ src\module\singleton.rs
 | --- | --- |
 | `hash.rs` | `md5`（设备指纹）、`sha256`（安装包校验） |
 | `process.rs` | 进程快照 / 打开 / 结束 / 等待退出（`WaitForSingleObject failed for pid `） |
-| `cert.rs` | 证书存储查找与导入（`Failed to open store: `、`Root`、`ROOT`） |
+| `cert.rs` | 直接调用 Crypt32（`CertOpenStore` / `CertCreateCertificateContext` / `CertAddCertificateContextToStore`）查找与导入（`Failed to open store: `、`ROOT`） |
 | `font.rs` | 字体文件复制、注册表登记、`WM_FONTCHANGE` 广播、多次重试删除旧字体资源 |
 | `version.rs` | `Version{major,minor,build,revision}`，`Version string has too many parts` |
 
@@ -108,7 +108,6 @@ src\module\singleton.rs
 | WinRT `PackageManager` 部署，真实百分比进度 | `Add-AppxPackage` 子进程，阶段进度 0/100 | 功能等价，进度粒度更粗 |
 | `lnk` crate 写快捷方式 | PowerShell `WScript.Shell` | 产物一致 |
 | `windows` crate 进程 API | `tasklist` / `taskkill` | 结果一致 |
-| `Crypt32` 证书导入 | `Import-Certificate` | 结果一致 |
 | 命名互斥体 + 窗口消息 | 本地端口占用 + 唤醒包 | 语义一致 |
 | `chksum-*` 哈希 | `sha2` / `md5` | 结果一致 |
 | `winsafe`/`rfd` 对话框 | `rfd`（同样落到 `TaskDialogIndirect`） | 外观一致 |

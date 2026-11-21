@@ -12,8 +12,9 @@
 
 ## 证书
 
-`src/utils/cert.rs` 直接 `include_bytes!` 这两张证书，`check_trusted_certificates`
-会检查 `LocalMachine\Root` 中是否存在：
+`src/utils/cert.rs` 直接 `include_bytes!` 这两张证书，并通过 Crypt32
+（`CertOpenStore` / `CertAddCertificateContextToStore`）检查、导入
+`LocalMachine\Root`，按“证书编码完全相同”判断是否已安装：
 
 - `SnapHutaoRemasteringProject`（CA）
 - `SnapHutaoRemasteringProject Root CA`

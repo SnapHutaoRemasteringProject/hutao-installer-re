@@ -2112,6 +2112,7 @@ dependencies = [
  "url",
  "uuid",
  "webbrowser",
+ "windows",
  "winreg 0.55.0",
 ]
 
