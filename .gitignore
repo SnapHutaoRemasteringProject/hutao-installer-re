@@ -1,0 +1,6 @@
+node_modules/
+# 仅忽略根目录的构建输出；original/dist 是逆向提取的原始产物，需要入库
+/dist/
+.DS_Store
+*.local
+*.log

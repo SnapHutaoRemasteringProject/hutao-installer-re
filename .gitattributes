@@ -1,0 +1,11 @@
+* text=auto eol=lf
+
+# 二进制资源
+*.png binary
+*.ico binary
+*.jpg binary
+*.exe binary
+*.dll binary
+*.cer binary
+*.msix binary
+*.br binary

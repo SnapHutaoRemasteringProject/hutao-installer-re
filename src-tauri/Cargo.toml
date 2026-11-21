@@ -1,0 +1,55 @@
+[package]
+name = "hutao-installer"
+version = "2.0.2"
+description = "Snap Hutao Remastered Deployment installer"
+authors = ["SnapHutaoRemasteringProject"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0.99"
+base64 = "0.22.1"
+brotli-decompressor = "5.0.0"
+clap = { version = "4.5.47", features = ["derive"] }
+flate2 = "1.1.2"
+infer = "0.19.0"
+md5 = "0.7.0"
+os_info = "3.12.0"
+regex = "1.11.2"
+reqwest = { version = "0.12.23", features = ["json", "stream", "native-tls"] }
+rfd = "0.15.4"
+semver = "1.0.27"
+sentry = { version = "0.42.0", features = ["backtrace", "contexts", "panic", "debug-images", "anyhow"] }
+serde = { version = "1.0.225", features = ["derive"] }
+serde_json = "1.0.145"
+sha2 = "0.10"
+tauri = { version = "2.8.5" }
+tokio = { version = "1.47.1", features = ["full"] }
+url = "2.5.7"
+uuid = { version = "1.18.1", features = ["v4", "v5"] }
+webbrowser = "1.0.5"
+winreg = "0.55.0"
+
+[features]
+default = []
+# 发布构建必须启用该 feature（tauri-cli 会自动附加），否则前端资源不会内嵌、devUrl 生效
+custom-protocol = ["tauri/custom-protocol"]
+# The offline build of the original installer embeds a brotli-compressed
+# Snap.Hutao.msix and the Segoe Fluent Icons font. Those binaries are not
+# redistributed in this reconstruction (proprietary/font licensing), so the
+# feature is opt-in; see assets/README.md.
+offline = []
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+
+
