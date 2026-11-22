@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use crate::api;
 use crate::fs as downloader;
+use crate::types::InstallKind;
 use crate::utils::{cert, font, hash, shell, version};
 use winreg::enums::*;
 use winreg::RegKey;
@@ -17,7 +18,6 @@ pub const APP_USER_MODEL_ID: &str =
     "shell:AppsFolder\\E8B6E2B3-D2A0-4435-A81D-2A16AAF405C8_k3erpsn8bwzzy!App";
 pub const APP_EXE_NAME: &str = "Snap.Hutao.Remastered.exe";
 pub const APP_DISPLAY_NAME: &str = "Snap Hutao Remastered";
-pub const INSTALLER_FILE_NAME: &str = "Snap.Hutao.Remastered.msix";
 pub const SHORTCUT_NAME: &str = "Snap Hutao Remastered.lnk";
 
 const VCRT_REG_PATH: &str = r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64";
@@ -28,8 +28,9 @@ pub fn temp_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-pub fn package_path() -> PathBuf {
-    temp_dir().join(INSTALLER_FILE_NAME)
+/// 安装包在临时目录中的路径（两种安装包文件名不同，互不覆盖）。
+pub fn package_path(kind: InstallKind) -> PathBuf {
+    temp_dir().join(kind.file_name())
 }
 
 pub fn vcrt_path() -> PathBuf {
@@ -105,10 +106,14 @@ https://github.com/SnapHutaoRemasteringProject/Snap.Hutao.Remastered";
     Ok(())
 }
 
-/// 当前安装包是否已下载且校验通过。
-pub fn check_temp_package_valid(sha256: &str) -> bool {
-    let path = package_path();
+/// 指定类型的安装包是否已下载且校验通过。
+pub fn check_temp_package_valid(sha256: &str, kind: InstallKind) -> bool {
+    let path = package_path(kind);
     if !path.exists() {
+        return false;
+    }
+    // 文件头不是安装包（例如缓存下来的错误页）时一律视为无效
+    if !downloader::is_package_for(&path, kind).unwrap_or(false) {
         return false;
     }
     if sha256.is_empty() {
@@ -125,33 +130,64 @@ pub async fn head_package(mirror_url: &str) -> Result<u64> {
     downloader::content_length(mirror_url).await
 }
 
-/// 分块下载安装包到临时目录。
-pub async fn download_package<F>(mirror_url: &str, progress: F) -> Result<()>
+/// 下载时只记录域名：Mirror酱 的下载地址带时效签名，完整 URL 不应进入日志/遥测。
+fn download_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+/// 下载安装包到临时目录。
+///
+/// * `multi_thread = true`（官方直链 / R2）：16 MiB 分片 × 8 并发。
+/// * `multi_thread = false`（Mirror酱）：**单连接**下载。Mirror酱 的接口按单线程
+///   设计，分片并发容易被限速或拒绝，与 `Snap.Hutao.Remastered.Deployment` 的
+///   “Mirror酱 single-threaded” 行为一致。
+pub async fn download_package<F>(
+    mirror_url: &str,
+    kind: InstallKind,
+    multi_thread: bool,
+    progress: F,
+) -> Result<()>
 where
     F: Fn(u64, u64) + Send + Sync + Clone + 'static,
 {
     sentry::add_breadcrumb(sentry::Breadcrumb {
         level: sentry::Level::Info,
-        message: Some(format!("Downloading package from {mirror_url}")),
+        message: Some(format!(
+            "Downloading {} from {} ({})",
+            kind.as_str(),
+            download_host(mirror_url),
+            if multi_thread { "chunked" } else { "single" }
+        )),
         ..Default::default()
     });
 
     // 镜像列表里的 "Browser" 类型只是发布页/网盘页，不能当文件下载。
     if mirror_url.contains("github.com") && mirror_url.contains("/releases") {
         return Err(anyhow!(
-            "Failed to download msix: mirror is a web page, not a package (choose a Direct mirror)"
+            "Failed to download {}: mirror is a web page, not a package (choose a Direct mirror)",
+            kind.as_str()
         ));
     }
 
-    let path = package_path();
-    downloader::download_chunked(mirror_url, &path, progress)
-        .await
-        .map_err(|e| anyhow!("Failed to download msix: {e}"))?;
+    let path = package_path(kind);
+    if multi_thread {
+        downloader::download_chunked(mirror_url, &path, progress)
+            .await
+            .map_err(|e| anyhow!("Failed to download {}: {e}", kind.as_str()))?;
+    } else {
+        downloader::download_file(mirror_url, &path, progress)
+            .await
+            .map_err(|e| anyhow!("Failed to download {}: {e}", kind.as_str()))?;
+    }
 
-    if !downloader::is_package_file(&path)? {
+    if !downloader::is_package_for(&path, kind)? {
         let _ = std::fs::remove_file(&path);
         return Err(anyhow!(
-            "Failed to download msix: the mirror did not return a package (probably an HTML page)"
+            "Failed to download {}: the mirror did not return a package (probably an HTML page)",
+            kind.as_str()
         ));
     }
     Ok(())
@@ -170,7 +206,7 @@ pub fn extract_package() -> Result<()> {
         let mut output = Vec::new();
         brotli_decompressor::BrotliDecompress(&mut &compressed[..], &mut output)
             .map_err(|e| anyhow!("Failed to decompress offline package: {e}"))?;
-        std::fs::write(package_path(), output)
+        std::fs::write(package_path(InstallKind::Msix), output)
             .map_err(|e| anyhow!("Failed to write installer: {e}"))?;
         return Ok(());
     }
@@ -182,45 +218,72 @@ pub fn extract_package() -> Result<()> {
     }
 }
 
-/// 用 MSIX 部署 Snap Hutao。
+/// 部署安装包。
 ///
-/// 原程序通过 WinRT `PackageManager::AddPackageByUriAsync` 部署并汇报真实进度；
-/// 这里使用 `Add-AppxPackage`（同一底层部署引擎），进度以阶段值汇报。
-pub async fn install_package<F>(sha256: &str, offline_mode: bool, progress: F) -> Result<bool>
+/// * MSIX：用 `Add-AppxPackage`（与原程序 `PackageManager::AddPackageByUriAsync`
+///   同一底层部署引擎）。
+/// * Installer：静默运行 Inno Setup 安装包（`/VERYSILENT`），更新时附带 `/UPDATE`。
+pub async fn install_package<F>(
+    kind: InstallKind,
+    sha256: &str,
+    offline_mode: bool,
+    is_update: bool,
+    create_shortcut: bool,
+    progress: F,
+) -> Result<bool>
 where
     F: Fn(u64) + Send + Sync + Clone + 'static,
 {
-    let path = package_path();
+    let path = package_path(kind);
     if !path.exists() {
-        if offline_mode {
+        if offline_mode && kind.is_msix() {
             extract_package()?;
         } else {
             return Ok(false);
         }
     }
 
-    // 先确认是真正的 MSIX（ZIP），再算哈希——否则只会得到费解的 "Installer hash mismatch"
-    if !downloader::is_package_file(&path)? {
+    // 先确认文件头（MSIX 是 ZIP、Setup 是 PE），再算哈希——否则只会得到费解的哈希错误
+    if !downloader::is_package_for(&path, kind)? {
         let _ = std::fs::remove_file(&path);
         return Err(anyhow!(
-            "Installer hash mismatch: cached file is not an MSIX package (re-download required)"
+            "Installer hash mismatch: cached file is not a valid {} package (re-download required)",
+            kind.as_str()
         ));
     }
+
+    progress(0);
 
     if !sha256.is_empty() {
         let actual = hash::sha256_file(&path).map_err(|e| anyhow!("Failed to hash installer: {e}"))?;
         if !actual.eq_ignore_ascii_case(sha256) {
+            let _ = std::fs::remove_file(&path);
             return Err(anyhow!("Installer hash mismatch"));
         }
     }
 
     sentry::add_breadcrumb(sentry::Breadcrumb {
         level: sentry::Level::Info,
-        message: Some(format!("Installing package: {APP_DISPLAY_NAME}")),
+        message: Some(format!(
+            "Installing {} package: {APP_DISPLAY_NAME}",
+            kind.as_str()
+        )),
         ..Default::default()
     });
 
-    progress(0);
+    progress(5);
+
+    match kind {
+        InstallKind::Msix => install_msix_package(&path)?,
+        InstallKind::Installer => install_setup_package(&path, is_update, create_shortcut)?,
+    }
+
+    progress(100);
+    Ok(true)
+}
+
+/// MSIX：`Add-AppxPackage`（开发模式下失败的引导逻辑与原程序一致）。
+fn install_msix_package(path: &Path) -> Result<()> {
     let escaped = path.display().to_string().replace('\'', "''");
     let script = format!(
         "$ErrorActionPreference='Stop'; \
@@ -246,8 +309,32 @@ where
         crate::utils::shell::spawn_detached("cmd", &["/c", "start", "ms-settings:developers"]).ok();
         return Err(anyhow!("Failed to add package: HResult Last Error: non-zero exit"));
     }
-    progress(100);
-    Ok(true)
+    Ok(())
+}
+
+/// Installer：静默运行 Inno Setup 安装包并等待结束。
+///
+/// `/VERYSILENT` 跳过向导，`/SUPPRESSMSGBOXES` 抑制标准对话框，`/NORESTART` 避免重启；
+/// 更新时额外传 `/UPDATE`（与 `Snap.Hutao.Remastered.Deployment` 的 update 模式一致），
+/// 用户取消勾选桌面快捷方式时用 `/MERGETASKS=!desktopicon` 关掉 Setup 的 `desktopicon` 任务。
+fn install_setup_package(path: &Path, is_update: bool, create_shortcut: bool) -> Result<()> {
+    let mut args: Vec<&str> = vec!["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
+    if is_update {
+        args.push("/UPDATE");
+    }
+    if !create_shortcut {
+        args.push("/MERGETASKS=!desktopicon");
+    }
+    let status = shell::command(&path.display().to_string())
+        .args(&args)
+        .status()
+        .map_err(|e| anyhow!("Failed to start installer: {e}"))?;
+    let code = status.code().unwrap_or(-1);
+    // 0 = 成功，3010 = 成功但需要重启
+    if code != 0 && code != 3010 {
+        return Err(anyhow!("Installer exited with code {code}"));
+    }
+    Ok(())
 }
 
 /// 卸载不兼容的旧版本（迁移）。
@@ -264,7 +351,7 @@ pub fn remove_outdated_package() -> Result<()> {
     Ok(())
 }
 
-/// 在桌面创建 Snap Hutao 快捷方式。
+/// 在桌面创建 Snap Hutao 快捷方式（仅 MSIX 需要，Installer 由 Setup 自己创建）。
 pub fn create_desktop_lnk() -> Result<()> {
     sentry::add_breadcrumb(sentry::Breadcrumb {
         level: sentry::Level::Info,
@@ -285,10 +372,27 @@ pub fn create_desktop_lnk() -> Result<()> {
     Ok(())
 }
 
-/// 启动已安装的 Snap Hutao。
-pub fn launch() -> Result<()> {
-    shell::spawn_detached("explorer.exe", &[APP_USER_MODEL_ID])
-        .map_err(|e| anyhow!("Failed to launch: {e}"))?;
+/// 启动已安装的 Snap Hutao（按安装包类型选择启动方式）。
+///
+/// 都用 `explorer.exe` 代启，避免把提权后的令牌传给应用。
+pub fn launch(kind: InstallKind) -> Result<()> {
+    match kind {
+        InstallKind::Msix => {
+            shell::spawn_detached("explorer.exe", &[APP_USER_MODEL_ID])
+                .map_err(|e| anyhow!("Failed to launch: {e}"))?;
+        }
+        InstallKind::Installer => {
+            let location = api::installer_install_location()
+                .ok_or_else(|| anyhow!("Failed to launch: installer installation directory not found"))?;
+            let exe = Path::new(&location).join(APP_EXE_NAME);
+            if !exe.exists() {
+                return Err(anyhow!("Failed to launch: {} not found", exe.display()));
+            }
+            let exe = exe.display().to_string();
+            shell::spawn_detached("explorer.exe", &[&exe])
+                .map_err(|e| anyhow!("Failed to launch: {e}"))?;
+        }
+    }
     Ok(())
 }
 

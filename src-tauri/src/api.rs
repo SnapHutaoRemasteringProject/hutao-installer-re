@@ -1,8 +1,13 @@
-﻿use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Result};
 use serde::Deserialize;
 use serde_json::Value;
+use std::path::Path;
+use std::time::Duration;
 
-use crate::types::{Config, HomaResponse, LoginReq, Patch, RegisterReq, UserInfo};
+use crate::installer;
+use crate::types::{
+    Config, HomaResponse, InstallKind, LoginReq, MirrorChyanLatest, Patch, RegisterReq, UserInfo,
+};
 use crate::utils::{hash, shell, version};
 use winreg::enums::*;
 use winreg::RegKey;
@@ -35,21 +40,16 @@ pub const RELEASES_API: &str =
 /// 设备指纹请求头。
 pub const DEVICE_ID_HEADER: &str = "x-hutao-device-id";
 
-/// 补丁类型：主程序包 / 安装器自身。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PackageKind {
-    Msix,
-    Installer,
-}
+/// Mirror酱（MirrorChyan）版本/下载接口。
+pub const MIRROR_CHYAN_API: &str = "https://mirrorchyan.com/api/resources";
+/// 来源统计（签到源）标识，也是 Mirror酱 接入时登记的客户端名。
+pub const MIRROR_CHYAN_USER_AGENT: &str = "SnapHutaoRemastered";
 
-impl PackageKind {
-    fn query(&self) -> &'static str {
-        match self {
-            PackageKind::Msix => "",
-            PackageKind::Installer => "?type=installer",
-        }
-    }
-}
+/// Inno Setup 安装包的卸载项：`AppId` 与 MSIX Identity Name 相同。
+const INSTALLER_UNINSTALL_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E8B6E2B3-D2A0-4435-A81D-2A16AAF405C8}_is1";
+const INSTALLER_UNINSTALL_KEY_WOW: &str =
+    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{E8B6E2B3-D2A0-4435-A81D-2A16AAF405C8}_is1";
 
 /// 从注册表 MachineGuid + 用户名派生设备 id（与 Remastered 客户端一致：MD5(UserName + MachineGuid)）。
 pub fn device_id() -> String {
@@ -80,6 +80,17 @@ fn client() -> Result<reqwest::Client> {
 
 fn bearer(token: &str) -> String {
     format!("Bearer {token}")
+}
+
+/// Mirror酱 请求用的 client：不携带胡桃设备指纹，超时更短。
+fn mirror_chyan_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!(
+            "Snap.Hutao.Remastered.Deployment/",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .timeout(Duration::from_secs(20))
+        .build()?)
 }
 
 /// 依次尝试主域名与备用域名。
@@ -304,8 +315,8 @@ fn unwrap_data(value: Value) -> Value {
     }
 }
 
-/// 拉取补丁信息（主程序包或安装器自身）。
-pub async fn fetch_patch(kind: PackageKind) -> Result<Patch> {
+/// 拉取补丁信息（主程序 MSIX / 主程序 Installer / 安装器自身）。
+pub async fn fetch_patch(kind: InstallKind) -> Result<Patch> {
     let mut last_error = None;
     for base in [API_BASE_PRIMARY, API_BASE_BACKUP] {
         let url = format!("{base}/patch/hutao{}", kind.query());
@@ -362,9 +373,210 @@ pub async fn fetch_patch(kind: PackageKind) -> Result<Patch> {
     Err(last_error.unwrap_or_else(|| anyhow!("Failed to fetch patch: no endpoint available")))
 }
 
-/// 主程序包补丁（供 `generic_get_patch` 使用）。
-pub async fn generic_get_patch() -> Result<Patch> {
-    fetch_patch(PackageKind::Msix).await
+/// 主程序包补丁（由前端按所选安装包类型调用）。
+pub async fn get_patch(kind: InstallKind) -> Result<Patch> {
+    fetch_patch(kind).await
+}
+
+// ---------------------------------------------------------------------------
+// Mirror酱（MirrorChyan）
+// ---------------------------------------------------------------------------
+
+/// 查询 Mirror酱 上的最新版本；`cdk` 为空时只返回版本信息（不返回下载地址）。
+pub async fn mirror_chyan_latest(kind: InstallKind, cdk: &str) -> Result<MirrorChyanLatest> {
+    let res_id = kind.mirror_chyan_res_id();
+    // CDK 属于敏感信息：只记录资源 ID，不记录完整 URL。
+    sentry::add_breadcrumb(sentry::Breadcrumb {
+        level: sentry::Level::Info,
+        message: Some(format!("Fetching MirrorChyan latest: {res_id}")),
+        ..Default::default()
+    });
+
+    let mut url = url::Url::parse(&format!("{MIRROR_CHYAN_API}/{res_id}/latest"))?;
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("os", "windows");
+        query.append_pair("arch", "amd64");
+        query.append_pair("channel", "stable");
+        query.append_pair("user_agent", MIRROR_CHYAN_USER_AGENT);
+        let cdk = cdk.trim();
+        if !cdk.is_empty() {
+            query.append_pair("cdk", cdk);
+        }
+    }
+
+    let response = mirror_chyan_client()?
+        .get(url)
+        .send()
+        .await
+        // CDK 是 query 参数，错误里不能带完整 URL
+        .map_err(|e| anyhow!("Failed to request MirrorChyan: {}", e.without_url()))?;
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| anyhow!("Failed to get MirrorChyan response: {}", e.without_url()))?;
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|e| anyhow!("Failed to parse MirrorChyan response: {e}"))?;
+
+    let code = value.get("code").and_then(Value::as_i64).unwrap_or(-1);
+    let message = value
+        .get("msg")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if code != 0 {
+        return Err(anyhow!(mirror_chyan_error(
+            code,
+            status.as_u16(),
+            &message
+        )));
+    }
+
+    let data = value
+        .get("data")
+        .ok_or_else(|| anyhow!("MirrorChyan returned no data"))?;
+    let version = data
+        .get("version_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if version.is_empty() {
+        return Err(anyhow!("MirrorChyan returned no version"));
+    }
+
+    Ok(MirrorChyanLatest {
+        res_id: res_id.to_string(),
+        version,
+        url: data
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        sha256: data
+            .get("sha256")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        filesize: data.get("filesize").and_then(Value::as_u64),
+        release_note: data
+            .get("release_note")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// 把 Mirror酱 的业务码翻译成用户能看懂的错误（参考官方错误代码表）。
+fn mirror_chyan_error(code: i64, http: u16, message: &str) -> String {
+    let hint = match code {
+        1001 => "Mirror酱 请求参数错误 / invalid parameters",
+        7001 => "Mirror酱 CDK 已过期，请更换或续费 / CDK expired",
+        7002 => "Mirror酱 CDK 错误，请检查输入 / CDK invalid",
+        7003 => "Mirror酱 CDK 今日下载次数已达上限，请明日再试 / daily quota exhausted",
+        7004 => "Mirror酱 CDK 类型与当前安装包不匹配 / CDK mismatched",
+        7005 => "Mirror酱 CDK 已被封禁，请联系 Mirror酱 售后 / CDK blocked",
+        8001 => "Mirror酱 暂无当前平台/通道的可用资源 / no resource available",
+        8002 | 8003 | 8004 => "Mirror酱 请求参数错误 / invalid parameters",
+        8009 => "Mirror酱 流程测试 CDK 不支持实际下载 / test CDK cannot download",
+        _ => "Mirror酱 服务返回错误 / MirrorChyan error",
+    };
+    if message.is_empty() {
+        format!("{hint} (code {code}, HTTP {http})")
+    } else {
+        format!("{hint} (code {code}, HTTP {http}): {message}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 已安装版本（MSIX 包 / Inno Setup 安装包）
+// ---------------------------------------------------------------------------
+
+/// Installer 版的安装目录（Inno Setup 的 `InstallLocation`）。
+pub fn installer_install_location() -> Option<String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    for path in [INSTALLER_UNINSTALL_KEY, INSTALLER_UNINSTALL_KEY_WOW] {
+        if let Ok(key) = hklm.open_subkey_with_flags(path, KEY_READ) {
+            if let Ok(location) = key.get_value::<String, _>("InstallLocation") {
+                if !location.trim().is_empty() {
+                    return Some(location);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 已安装的 Installer 版版本号：优先注册表 `DisplayVersion`，其次读主程序的 FileVersionInfo。
+pub fn installed_installer_version() -> Option<String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    for path in [INSTALLER_UNINSTALL_KEY, INSTALLER_UNINSTALL_KEY_WOW] {
+        if let Ok(key) = hklm.open_subkey_with_flags(path, KEY_READ) {
+            if let Ok(value) = key.get_value::<String, _>("DisplayVersion") {
+                let value = value.trim().to_string();
+                if !value.is_empty() {
+                    return Some(value);
+                }
+            }
+        }
+    }
+
+    let location = installer_install_location()?;
+    let exe = Path::new(&location).join(installer::APP_EXE_NAME);
+    if !exe.exists() {
+        return None;
+    }
+    let escaped = exe.display().to_string().replace('\'', "''");
+    let script = format!("(Get-Item -LiteralPath '{escaped}').VersionInfo.FileVersion");
+    let output = shell::powershell(&script).ok()?;
+    let value = output.trim().to_string();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// 指定安装包类型的已安装版本。
+pub fn installed_version(kind: InstallKind) -> Option<String> {
+    match kind {
+        InstallKind::Msix => installed_package_version(),
+        InstallKind::Installer => installed_installer_version(),
+    }
+}
+
+/// 组装 `get_config` 的返回值。
+///
+/// 远程不可用时返回本地信息（保持与原始二进制一致的失败位置：`get_patch`）。
+pub async fn build_config() -> Result<Config> {
+    sentry::add_breadcrumb(sentry::Breadcrumb {
+        level: sentry::Level::Info,
+        message: Some("Getting config".into()),
+        ..Default::default()
+    });
+    let msix_version = installed_package_version();
+    let installer_version = installed_installer_version();
+    let installed_kind = if msix_version.is_some() {
+        Some(InstallKind::Msix)
+    } else if installer_version.is_some() {
+        Some(InstallKind::Installer)
+    } else {
+        None
+    };
+    let installed = msix_version.or(installer_version);
+    let legacy = legacy_package_installed();
+
+    let mut config = Config::default();
+    config.embedded_version = Some(env!("CARGO_PKG_VERSION").to_string());
+    config.curr_version = installed.clone();
+    config.installed_kind = installed_kind;
+    config.need_migration = legacy;
+
+    if let Ok(patch) = fetch_patch(InstallKind::Msix).await {
+        config.version = patch.version.clone();
+        config.is_update = match &installed {
+            Some(current) => version::is_newer(&patch.version, current),
+            None => !patch.version.is_empty(),
+        };
+    }
+    Ok(config)
 }
 
 /// 是否位于中国大陆以外。
@@ -436,7 +648,7 @@ pub async fn download_latest_installer() -> Result<Vec<u8>> {
         message: Some("Self-updating".into()),
         ..Default::default()
     });
-    let patch = fetch_patch(PackageKind::Installer).await?;
+    let patch = fetch_patch(InstallKind::Installer).await?;
     let url = patch
         .mirrors
         .iter()
@@ -484,33 +696,6 @@ pub fn legacy_package_installed() -> bool {
         .unwrap_or(false)
 }
 
-/// 组装 `get_config` 的返回值。
-///
-/// 远程不可用时返回本地信息（保持与原始二进制一致的失败位置：`generic_get_patch`）。
-pub async fn build_config() -> Result<Config> {
-    sentry::add_breadcrumb(sentry::Breadcrumb {
-        level: sentry::Level::Info,
-        message: Some("Getting config".into()),
-        ..Default::default()
-    });
-    let installed = installed_package_version();
-    let legacy = legacy_package_installed();
-
-    let mut config = Config::default();
-    config.embedded_version = Some(env!("CARGO_PKG_VERSION").to_string());
-    config.curr_version = installed.clone();
-    config.need_migration = legacy;
-
-    if let Ok(patch) = fetch_patch(PackageKind::Msix).await {
-        config.version = patch.version.clone();
-        config.is_update = match &installed {
-            Some(current) => version::is_newer(&patch.version, current),
-            None => !patch.version.is_empty(),
-        };
-    }
-    Ok(config)
-}
-
 /// 检查安装器自身是否需要更新（网络不可用时返回 false）。
 pub async fn need_self_update() -> Result<bool> {
     sentry::add_breadcrumb(sentry::Breadcrumb {
@@ -518,7 +703,7 @@ pub async fn need_self_update() -> Result<bool> {
         message: Some("Checking self update".into()),
         ..Default::default()
     });
-    let patch = match fetch_patch(PackageKind::Installer).await {
+    let patch = match fetch_patch(InstallKind::Installer).await {
         Ok(patch) => patch,
         Err(_) => return Ok(false),
     };

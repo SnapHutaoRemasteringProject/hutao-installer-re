@@ -37,6 +37,18 @@ fn download_client() -> Result<reqwest::Client> {
         .build()?)
 }
 
+/// 单连接下载用的 client：不设总超时（1.6 GB 在慢速网络下会超过 30 分钟），
+/// 改为“等响应头 60 秒 + 每 120 秒必须收到数据”的空闲超时。
+fn stream_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!(
+            "Snap.Hutao.Remastered.Deployment/",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .connect_timeout(Duration::from_secs(15))
+        .build()?)
+}
+
 /// 取得远端文件长度（HEAD，失败时回退到 Range: bytes=0-0）。
 pub async fn content_length(url: &str) -> Result<u64> {
     let client = download_client()?;
@@ -83,17 +95,41 @@ pub async fn download_bytes(url: &str) -> Result<Vec<u8>> {
     Ok(resp.bytes().await?.to_vec())
 }
 
+/// 等待响应头的最长时间。
+const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(60);
+/// 单连接下载的空闲超时：连续这么久收不到数据就判定连接卡死。
+const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// 单连接下载到文件，按已写字节数回调进度 `(written, total)`。
 pub async fn download_file<F>(url: &str, path: &Path, progress: F) -> Result<()>
 where
     F: Fn(u64, u64) + Send + Sync,
 {
-    let client = download_client()?;
-    let mut resp = client
-        .get(url)
-        .send()
+    download_file_with_timeouts(url, path, RESPONSE_HEADER_TIMEOUT, READ_IDLE_TIMEOUT, progress)
         .await
-        .map_err(|e| anyhow!("Failed to send http request: {e}"))?;
+}
+
+async fn download_file_with_timeouts<F>(
+    url: &str,
+    path: &Path,
+    header_timeout: Duration,
+    idle_timeout: Duration,
+    progress: F,
+) -> Result<()>
+where
+    F: Fn(u64, u64) + Send + Sync,
+{
+    let client = stream_client()?;
+    let request = client.get(url).send();
+    let mut resp = match tokio::time::timeout(header_timeout, request).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => return Err(anyhow!("Failed to send http request: {e}")),
+        Err(_) => {
+            return Err(anyhow!(
+                "Failed to download: no response within {header_timeout:?}"
+            ))
+        }
+    };
     if !resp.status().is_success() {
         return Err(anyhow!(
             "Failed to download: URL {url} returned {}",
@@ -108,15 +144,22 @@ where
         std::fs::File::create(path).map_err(|e| anyhow!("Failed to create target file: {e}"))?;
     let mut written: u64 = 0;
     progress(0, total);
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| anyhow!("Failed to read from decoder: {e}"))?
-    {
-        file.write_all(&chunk)
-            .map_err(|e| anyhow!("Failed to write to target file: {e}"))?;
-        written += chunk.len() as u64;
-        progress(written, total);
+    loop {
+        match tokio::time::timeout(idle_timeout, resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                file.write_all(&chunk)
+                    .map_err(|e| anyhow!("Failed to write to target file: {e}"))?;
+                written += chunk.len() as u64;
+                progress(written, total);
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => return Err(anyhow!("Failed to read from decoder: {e}")),
+            Err(_) => {
+                return Err(anyhow!(
+                    "Failed to download: no data received for {idle_timeout:?}"
+                ))
+            }
+        }
     }
     file.flush()
         .map_err(|e| anyhow!("Failed to flush target file: {e}"))?;
@@ -277,34 +320,50 @@ async fn probe_range(url: &str) -> Result<Option<u64>> {
     Ok(total)
 }
 
-/// 5MB 测速，返回 MB/s（失败返回 -1，前端显示 timeout）。
+/// 测速的总时间预算：R2 在部分网络下单连接只有 ~0.15 MB/s，5 MiB 要几十秒；
+/// 超过这个时间就返回“已下载字节 / 已用时间”的下限估计，而不是让界面一直等。
+const SPEEDTEST_BUDGET: Duration = Duration::from_secs(8);
+
+/// 5MB 测速，返回 MB/s（超时或失败返回 -1，前端显示 timeout）。
 pub async fn speedtest(url: &str) -> f64 {
+    speedtest_with_budget(url, SPEEDTEST_BUDGET).await
+}
+
+async fn speedtest_with_budget(url: &str, budget: Duration) -> f64 {
     let client = match download_client() {
         Ok(c) => c,
         Err(_) => return -1.0,
     };
     let started = Instant::now();
-    let resp = match client.get(url).header(RANGE, "bytes=0-5242879").send().await {
-        Ok(r) => r,
-        Err(_) => return -1.0,
+    let request = client.get(url).header(RANGE, "bytes=0-5242879").send();
+    let response = match tokio::time::timeout(budget, request).await {
+        Ok(Ok(response)) => response,
+        // 连接阶段就超时 / 出错：没有可用的样本
+        _ => return -1.0,
     };
-    if !resp.status().is_success() && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+    if !response.status().is_success() && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
         return -1.0;
     }
+
     let mut bytes: u64 = 0;
-    let mut resp = resp;
+    let mut response = response;
     loop {
-        match resp.chunk().await {
-            Ok(Some(chunk)) => {
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(remaining, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
                 bytes += chunk.len() as u64;
                 if bytes >= 5 * 1024 * 1024 {
                     break;
                 }
             }
-            Ok(None) => break,
-            Err(_) => break,
+            // 超时 / 流结束 / 读错误：用已经收到的字节做估算
+            _ => break,
         }
     }
+
     let elapsed = started.elapsed().as_secs_f64();
     if elapsed <= 0.0 || bytes == 0 {
         return -1.0;
@@ -314,13 +373,31 @@ pub async fn speedtest(url: &str) -> f64 {
 
 /// MSIX 是 ZIP 容器；用它判断下载到的到底是安装包还是错误页。
 pub fn is_package_file(path: &Path) -> Result<bool> {
+    is_file_with_magic(path, &[b"PK\x03\x04", b"PK\x05\x06"])
+}
+
+/// Inno Setup 生成的安装包是 PE 文件（`MZ` 头）。
+pub fn is_executable_file(path: &Path) -> Result<bool> {
+    is_file_with_magic(path, &[b"MZ"])
+}
+
+/// 按安装包类型检查下载结果的文件头。
+pub fn is_package_for(path: &Path, kind: crate::types::InstallKind) -> Result<bool> {
+    match kind {
+        crate::types::InstallKind::Msix => is_package_file(path),
+        crate::types::InstallKind::Installer => is_executable_file(path),
+    }
+}
+
+fn is_file_with_magic(path: &Path, magics: &[&[u8]]) -> Result<bool> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).with_context(|| "Failed to open file")?;
-    let mut head = [0u8; 4];
-    if file.read(&mut head)? < 4 {
-        return Ok(false);
-    }
-    Ok(&head == b"PK\x03\x04" || &head == b"PK\x05\x06")
+    let longest = magics.iter().map(|magic| magic.len()).max().unwrap_or(0);
+    let mut head = vec![0u8; longest];
+    let read = file.read(&mut head)?;
+    Ok(magics
+        .iter()
+        .any(|magic| read >= magic.len() && &head[..magic.len()] == *magic))
 }
 
 #[cfg(test)]
@@ -424,5 +501,120 @@ mod tests {
         assert!(!is_package_file(&html).unwrap());
         let _ = std::fs::remove_file(&zip);
         let _ = std::fs::remove_file(&html);
+    }
+
+    #[test]
+    fn installer_magic_detection() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("setup.exe");
+        std::fs::write(&exe, b"MZ\x90\x00rest").unwrap();
+        assert!(is_executable_file(&exe).unwrap());
+        assert!(is_package_for(&exe, crate::types::InstallKind::Installer).unwrap());
+        assert!(!is_package_for(&exe, crate::types::InstallKind::Msix).unwrap());
+        let zip = dir.join("pkg-copy.zip");
+        std::fs::write(&zip, b"PK\x03\x04rest").unwrap();
+        assert!(!is_package_for(&zip, crate::types::InstallKind::Installer).unwrap());
+        let _ = std::fs::remove_file(&exe);
+        let _ = std::fs::remove_file(&zip);
+    }
+
+    /// 模拟 R2 这种“头部正常、数据极慢”的镜像：测速必须按预算返回估算值，不能一直等。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn speedtest_respects_budget_on_stalled_body() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5242880\r\nContent-Range: bytes 0-5242879/5242880\r\n\r\n",
+                );
+                let _ = stream.write_all(&vec![0u8; 64 * 1024]);
+                let _ = stream.flush();
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+
+        let url = format!("http://{addr}/file.bin");
+        let started = Instant::now();
+        let speed = speedtest_with_budget(&url, Duration::from_millis(600)).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "speedtest blocked for {:?}",
+            started.elapsed()
+        );
+        assert!(speed >= 0.0, "expected a partial estimate, got {speed}");
+    }
+
+    /// 单连接下载（Mirror酱）不能因为服务端中途卡住而无限等待。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn single_thread_download_times_out_on_stall() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n",
+                );
+                let _ = stream.write_all(&vec![0u8; 32 * 1024]);
+                let _ = stream.flush();
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        });
+
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test-tmp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stall-download.bin");
+        let url = format!("http://{addr}/file.bin");
+        let started = Instant::now();
+        let result = download_file_with_timeouts(
+            &url,
+            &path,
+            Duration::from_millis(400),
+            Duration::from_millis(400),
+            |_, _| {},
+        )
+        .await;
+        assert!(result.is_err(), "expected an idle-timeout error");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "download blocked for {:?}",
+            started.elapsed()
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 连接建立但服务端一直不回响应头：预算内返回 -1（前端显示 timeout）。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn speedtest_times_out_when_stalled() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        });
+
+        let url = format!("http://{addr}/file.bin");
+        let started = Instant::now();
+        let speed = speedtest_with_budget(&url, Duration::from_millis(400)).await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(speed, -1.0);
     }
 }

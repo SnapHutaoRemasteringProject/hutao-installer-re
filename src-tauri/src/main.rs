@@ -1,4 +1,4 @@
-﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
 mod cli;
@@ -10,7 +10,9 @@ mod types;
 mod utils;
 
 use tauri::{AppHandle, Emitter, Manager};
-use types::{Config, HomaResponse, LoginReq, Patch, RegisterReq, UserInfo};
+use types::{
+    Config, HomaResponse, InstallKind, LoginReq, MirrorChyanLatest, Patch, RegisterReq, UserInfo,
+};
 
 fn to_err(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -63,9 +65,22 @@ async fn generic_is_oversea() -> Result<bool, String> {
     api::generic_is_oversea().await.map_err(to_err)
 }
 
+/// 主程序补丁（按安装包类型：MSIX / Installer）。
 #[tauri::command]
-async fn generic_get_patch() -> Result<Patch, String> {
-    api::generic_get_patch().await.map_err(to_err)
+async fn get_patch(kind: InstallKind) -> Result<Patch, String> {
+    api::get_patch(kind).await.map_err(to_err)
+}
+
+/// 指定安装包类型的已安装版本；未安装时返回 `null`。
+#[tauri::command]
+async fn get_installed_version(kind: InstallKind) -> Option<String> {
+    api::installed_version(kind)
+}
+
+/// Mirror酱最新版本（`cdk` 为空时只返回版本，不返回下载地址）。
+#[tauri::command]
+async fn mirrorchyan_latest(kind: InstallKind, cdk: String) -> Result<MirrorChyanLatest, String> {
+    api::mirror_chyan_latest(kind, &cdk).await.map_err(to_err)
 }
 
 #[tauri::command]
@@ -172,14 +187,20 @@ async fn head_package(mirror_url: Option<String>, url: Option<String>) -> Result
 }
 
 #[tauri::command]
-async fn check_temp_package_valid(sha256: String) -> bool {
-    installer::check_temp_package_valid(&sha256)
+async fn check_temp_package_valid(sha256: String, kind: InstallKind) -> bool {
+    installer::check_temp_package_valid(&sha256, kind)
 }
 
 #[tauri::command]
-async fn download_package(app: AppHandle, mirror_url: String, id: String) -> Result<(), String> {
+async fn download_package(
+    app: AppHandle,
+    url: String,
+    id: String,
+    kind: InstallKind,
+    multi_thread: bool,
+) -> Result<(), String> {
     let handle = app.clone();
-    installer::download_package(&mirror_url, move |written, total| {
+    installer::download_package(&url, kind, multi_thread, move |written, total| {
         emit_pair(&handle, &id, written, total);
     })
     .await
@@ -200,11 +221,21 @@ async fn install_package(
     sha256: String,
     id: String,
     offline_mode: bool,
+    kind: InstallKind,
+    is_update: bool,
+    create_shortcut: bool,
 ) -> Result<bool, String> {
     let handle = app.clone();
-    installer::install_package(&sha256, offline_mode, move |percent| {
-        let _ = handle.emit(&id, percent);
-    })
+    installer::install_package(
+        kind,
+        &sha256,
+        offline_mode,
+        is_update,
+        create_shortcut,
+        move |percent| {
+            let _ = handle.emit(&id, percent);
+        },
+    )
     .await
     .map_err(to_err)
 }
@@ -256,8 +287,8 @@ async fn create_desktop_lnk() -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn launch_and_exit() -> Result<(), String> {
-    installer::launch().map_err(to_err)?;
+async fn launch_and_exit(kind: InstallKind) -> Result<(), String> {
+    installer::launch(kind).map_err(to_err)?;
     std::process::exit(0);
 }
 
@@ -385,7 +416,9 @@ fn main() {
             homa_fetch_userinfo,
             homa_fetch_cdn,
             generic_is_oversea,
-            generic_get_patch,
+            get_patch,
+            get_installed_version,
+            mirrorchyan_latest,
             get_config,
             need_self_update,
             self_update,

@@ -5,8 +5,10 @@
 随后把全部服务域名与包身份**迁移到 SnapHutaoRemasteringProject 生态**（snaphutaorp.org）。
 
 > Windows 安装器：Tauri 2 + Rust 后端 + Vue 3 前端。负责下载 / 校验 / 部署
-> **Snap Hutao Remastered** 的 MSIX 包，并补齐 MSVC 运行库、
-> `SnapHutaoRemasteringProject` 根证书、Segoe Fluent Icons 字体、Win32 长路径等环境。
+> **Snap Hutao Remastered** 的安装包，支持两种形态：**MSIX**（Appx 部署）与
+> **Installer**（Inno Setup 的 EXE）；下载源可选官方直链镜像或 **Mirror酱
+> （MirrorChyan）**。并补齐 MSVC 运行库、`SnapHutaoRemasteringProject` 根证书、
+> Segoe Fluent Icons 字体、Win32 长路径等环境。
 
 迁移明细（每条常量都能追溯到 `Snap.Hutao.Remastered-aot` 或
 `Snap.Hutao.Deployment` 源码）：[`analysis/08-snaphutaorp-migration.md`](analysis/08-snaphutaorp-migration.md)。
@@ -45,16 +47,16 @@
 │   ├── assets/*.cer         # Remastered CA / Root CA（内嵌）
 │   ├── icons/icon.ico       # 从 PE 资源提取（13 种尺寸）
 │   └── src/
-│       ├── main.rs          # 启动流程 + 36 个 IPC 命令
-│       ├── api.rs           # homa v2 / patch / package / releases
-│       ├── installer.rs     # 安装、部署、证书、字体、快捷方式、自更新
+│       ├── main.rs          # 启动流程 + 38 个 IPC 命令
+│       ├── api.rs           # homa v2 / patch / Mirror酱 / releases / 已安装版本
+│       ├── installer.rs     # 下载、MSIX / Setup.exe 部署、证书、字体、快捷方式、自更新
 │       ├── fs.rs            # Range 分块下载、5MB 测速
 │       ├── dialogs.rs       # 原生 TaskDialog 对话框
 │       ├── cli.rs           # clap 命令行
 │       ├── types.rs         # 跨 IPC 数据结构
 │       ├── module/{wv2,singleton}.rs
 │       └── utils/{cert,font,hash,process,shell,version}.rs
-├── analysis/                # 逆向记录 + 迁移记录（08）
+├── analysis/                # 逆向记录 + 迁移记录（08、09、10）
 ├── original/                # 分析样本与提取产物（历史）
 ├── scripts/build.ps1        # 一键构建
 └── tools/                   # 提取/校验脚本（可复现）
@@ -118,12 +120,12 @@ Snap.Hutao.Remastered.Deployment.exe --offline   # 离线模式
 
 ## 功能对照
 
-36 个 IPC 命令与前端调用一一对应，详见 [`analysis/02-ipc-commands.md`](analysis/02-ipc-commands.md)：
+38 个 IPC 命令与前端调用一一对应，详见 [`analysis/02-ipc-commands.md`](analysis/02-ipc-commands.md)：
 
 | 分组 | 命令 |
 | --- | --- |
-| 胡桃帐号 | `homa_request_verify_code` `homa_register` `homa_login` `homa_use_redeem_code` `homa_fetch_userinfo` `homa_fetch_cdn` |
-| 通用信息 | `generic_is_oversea` `generic_get_patch` `get_config` `need_self_update` `self_update` `get_changelog` `open_browser` `exit` |
+| 胡桃帐号（保留，安装流程已不调用） | `homa_request_verify_code` `homa_register` `homa_login` `homa_use_redeem_code` `homa_fetch_userinfo` `homa_fetch_cdn` |
+| 通用信息 | `generic_is_oversea` `get_patch` `get_installed_version` `mirrorchyan_latest` `get_config` `need_self_update` `self_update` `get_changelog` `open_browser` `exit` |
 | 对话框 | `error_dialog` `message_dialog` `confirm_dialog` `two_btn_custom_dialog` `three_btn_custom_dialog` |
 | 下载部署 | `speedtest_5mb` `head_package` `check_temp_package_valid` `download_package` `extract_package` `install_package` |
 | 环境依赖 | `check_vcrt` `install_vcrt` `check_trusted_certificates` `check_segoe_fluent_icons_font` `install_segoe_fluent_icons_font` `check_win32_long_path_support` |
@@ -132,13 +134,55 @@ Snap.Hutao.Remastered.Deployment.exe --offline   # 离线模式
 安装流程（与前端状态机一致）：
 
 ```
-get_config → generic_get_patch（版本/validation/镜像）→ 自更新循环（need_self_update/self_update）
-→ 镜像选择 + speedtest_5mb → download_package(Range 分块, 事件上报进度)
-→ check_vcrt / install_vcrt → check_trusted_certificates
-→ is_hutao_running / kill_process → check_segoe_fluent_icons_font / install
-→ check_win32_long_path_support → 可选 remove_outdated_package（检测旧版 Snap Hutao）
-→ install_package（校验 → MSIX 部署）→ create_desktop_lnk → launch_and_exit
+get_config → get_patch(msix)（版本/validation/镜像）→ 自更新循环（need_self_update/self_update）
+→ 点击“开始”→ 选择安装包类型（MSIX / Installer）+ 下载源（官方直链 / Mirror酱 / 浏览器 / 网盘）
+→ get_installed_version(kind) 判断“安装 / 更新 / 已是最新”
+→ speedtest_5mb（官方直链）→ download_package(Range 分块, 事件上报进度)
+→ check_vcrt / install_vcrt → [MSIX] check_trusted_certificates
+→ is_hutao_running / kill_process → [MSIX] check_segoe_fluent_icons_font / install
+→ check_win32_long_path_support → [MSIX] 可选 remove_outdated_package（检测旧版 Snap Hutao）
+→ install_package（校验 → Add-AppxPackage / 静默运行 Setup.exe）
+→ [MSIX] create_desktop_lnk → launch_and_exit（AUMID / 注册表安装目录中的 EXE）
 ```
+
+## 安装包类型与下载源
+
+点击“开始”后先选安装包类型，再选下载源：
+
+| 安装包类型 | 部署方式 | 版本检测 | 适用场景 |
+| --- | --- | --- | --- |
+| MSIX | `Add-AppxPackage`（`-ForceApplicationShutdown -ForceUpdateFromAnyVersion`） | `Get-AppxPackage -Name <Identity Name>` | 默认推荐，带系统级自动更新 |
+| Installer | 静默运行 Inno Setup：`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`（更新时加 `/UPDATE`） | 卸载项 `HKLM\…\Uninstall\{E8B6E2B3-…}_is1\DisplayVersion`，回退读 EXE 的 `FileVersion` | 需要传统 Program Files 安装 / 不受 MSIX 限制 |
+
+下载源：
+
+| 下载源 | 说明 |
+| --- | --- |
+| 官方直链 | `api.snaphutaorp.org/patch/hutao`（MSIX）或 `?type=installer`（Installer）返回的 `direct` 镜像，带 5 MB 测速与重新测速；下载走 16 MiB 分片 × 8 并发 |
+| Mirror酱 | `GET https://mirrorchyan.com/api/resources/{res_id}/latest?os=windows&arch=amd64&user_agent=SnapHutaoRemastered&cdk=…`；下载固定**单连接**（不支持分片并发） |
+| 浏览器 / 网盘 | `browser` 类型镜像（GitHub Release 页）与夸克网盘，点击后打开浏览器，不参与下载 |
+
+> 胡桃云 CDN（账号登录 / 注册 / 兑换码）入口已移除；安装器不再需要胡桃帐号。
+> 后端仍保留 `homa_*` 命令以维持原始 IPC 面，但安装流程不再调用。
+
+Mirror酱 资源 ID：MSIX = `SnapHutaoRemastered_msix`，Installer = `SnapHutaoRemastered`
+（与 `Snap.Hutao.Remastered.Deployment` 的 `--source MirrorChyan` 一致）。实现细节：
+
+* CDK 只保存在本机 `localStorage`（`mirrorchyan.cdk`），不写日志、不带进 Sentry breadcrumb、
+  错误信息也不含完整 URL。
+* 未填 CDK 时接口只返回 `version_name`；此时提示用户填写 CDK 或改用官方镜像。
+* 下载地址有时效：真正开始下载前会重新请求一次，并用本次响应的 `sha256` 做校验。
+* **单连接下载**：`download_package` 的 `multi_thread` 参数由下载源决定，Mirror酱 传
+  `false`，走 `fs::download_file`；官方直链传 `true`，走分片并发。单连接路径不设总超时，
+  改为“等响应头 60 秒 + 每 120 秒必须收到数据”的空闲超时，避免 1.6 GB 慢速下载被
+  30 分钟上限中断。
+* 业务错误码（7001 过期、7002 错误、7003 配额、7004 不匹配、7005 封禁、8001 无资源…）
+  会翻译成可读提示。
+
+> 注：上游 `installer.iss` 的 `IsVCInstalled` 检查了 `…\VisualStudio\VC\Runtimes\AMD64`，
+> 与现行 VC++ 运行库写入的 `…\VisualStudio\14.0\VC\Runtimes\x64` 不一致，因此 Setup 的
+> `InitializeSetup` 仍可能弹一次“VC 运行库未安装”的确认框（`/SUPPRESSMSGBOXES` 对
+> `[Code]` 的 `MsgBox` 无效）。该脚本属于主程序仓库，不在本仓库内。
 
 ## 还原度与已知差异
 
@@ -162,16 +206,22 @@ get_config → generic_get_patch（版本/validation/镜像）→ 自更新循�
 9. **镜像选择**：`browser` 类型镜像（GitHub release 页）永不用于下载；排序时 direct 永远在前。
    下载器改为 16 MiB 分片 × 8 并发（适配 1.6 GB 的 MSIX），详见
    [`analysis/09-download-and-mirror-fixes.md`](analysis/09-download-and-mirror-fixes.md)。
+10. **两种安装包 + Mirror酱**：新增 `get_patch(kind)`、`get_installed_version(kind)`、
+    `mirrorchyan_latest(kind, cdk)`；MSIX 与 Installer 各有独立的临时文件名、版本检测与
+    部署路径，互不覆盖。Installer 不预置根证书 / Segoe 字体（Setup 自己会装），
+    也不创建桌面快捷方式（Setup 的 `desktopicon` 任务负责）。详见
+    [`analysis/10-installer-msix-mirrorchyan.md`](analysis/10-installer-msix-mirrorchyan.md)。
 
 ## 验证
 
 ```powershell
 cd src-tauri; cargo test; cd ..
-python tools/verify_contract.py     # 前端 36 ↔ 后端 36
+python tools/verify_contract.py     # 前端 38 ↔ 后端 38
 ```
 
 `analysis/06-verification.md` 记录了完整验证过程与结果；`analysis/08-snaphutaorp-migration.md`
-记录了本次迁移的逐项对照。
+记录了迁移的逐项对照；`analysis/10-installer-msix-mirrorchyan.md` 记录本次两种安装包与
+Mirror酱 的改造。
 
 ## 许可
 

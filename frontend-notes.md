@@ -163,3 +163,28 @@ diffed against `index.pretty.js` symbol by symbol.
   deploy-progress and speed-test-timeout states. All snapshots matched exactly;
   the Tauri command sequence matched too (`get_config`, `generic_get_patch`,
   `generic_is_oversea`, `need_self_update`, `speedtest_5mb` ×N, …).
+
+## 5. 2026-11 变更：双安装包 + Mirror酱（不再逐字节对齐原 bundle）
+
+按 `Snap.Hutao.Remastered.Deployment` 的安装逻辑改造了 `App.vue`：
+
+* `mode 3` 从「选择镜像源」变成「选择安装包类型（MSIX / Installer）+ 下载源」，
+  新增 `.kind-row` / `.kind-item` / `.chooser-note` / `.mirrorchyan-hint` 样式；
+* 新增 `InstallPlan`（kind + source + url/version/sha256 + isUpdate），
+  `install()` 改为按计划执行；下载源为官方直链、**Mirror酱**（CDK 存
+  `localStorage["mirrorchyan.cdk"]`）、浏览器 / 夸克网盘；
+* **移除胡桃云 CDN / 登录 / 注册界面**（`mode 2`、`mode 7`）：现在安装器不需要胡桃帐号，
+  `api/homa.ts`、`api/rsa.ts` 保留在仓库但不再被打包（vendor chunk 从 547 KB 降到 228 KB）；
+* Mirror酱 下载固定**单连接**（`download_package` 的 `multiThread=false`），官方直链仍是
+  16 MiB 分片 × 8 并发；Mirror酱 的下载地址在开始下载前重新获取一次；
+* 测速移到后台（`void speedTestSources()`），Rust 侧 8 秒预算 + 前端 12 秒兜底，
+  不再阻塞「安装 / 更新」按钮；
+* 启动时不再因「MSIX 已是最新」直接进入 `mode 6`，改由用户选定类型后再判断；
+* 相关 i18n 词条仍是 `chs/cht/en` 三套（新增 20 条），`data-v-a7f2caca` 约定不变；
+* 新增命令 `get_patch` / `get_installed_version` / `mirrorchyan_latest`，
+  并改了 `check_temp_package_valid`、`download_package`、`install_package`、
+  `launch_and_exit` 的签名。
+
+因此本文件第 1–4 节的「逐字节一致」结论只对改造前的版本成立；改造后的界面与
+命令序列以 [`analysis/10-installer-msix-mirrorchyan.md`](analysis/10-installer-msix-mirrorchyan.md)
+为准。

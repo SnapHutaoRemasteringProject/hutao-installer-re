@@ -94,3 +94,23 @@ await invoke("install_package", { sha256, id, offlineMode });
 
 `progress` 分段：0 → 40（下载安装包，`written/total*40`）→ 45（MSVC）→ 50（证书）→
 55（字体/长路径）→ 60（部署开始）→ 60+0.39*percent → 99 → 100。
+
+## 当前实现差异（双安装包 + Mirror酱）
+
+上面的命令表是**原始二进制**的契约。当前仓库在保持其余命令不变的前提下做了扩展
+（共 38 个命令，替换 1 个、新增 3 个），详见
+[10-installer-msix-mirrorchyan.md](10-installer-msix-mirrorchyan.md)：
+
+| 变化 | 命令 | 参数 / 返回 |
+| --- | --- | --- |
+| 删除 | `generic_get_patch` | 由 `get_patch(kind)` 取代 |
+| 新增 | `get_patch` | `{kind:"msix"\|"installer"}` → `Patch` |
+| 新增 | `get_installed_version` | `{kind}` → `string \| null` |
+| 新增 | `mirrorchyan_latest` | `{kind,cdk}` → `{res_id,version,url?,sha256?,filesize?,release_note?}` |
+| 改签名 | `check_temp_package_valid` | `{sha256,kind}` |
+| 改签名 | `download_package` | `{url,id,kind,multiThread}`（原 `mirrorUrl` 改为 `url`；`multiThread=false` 时单连接下载） |
+| 改签名 | `install_package` | `{sha256,id,offlineMode,kind,isUpdate,createShortcut}` |
+| 改签名 | `launch_and_exit` | `{kind}` |
+
+`mode 3` 也从「选镜像」变成「选择安装包类型 + 下载源」；`get_config` 增加
+`installed_kind` 字段。胡桃云 CDN / 登录注册界面已移除（`homa_*` 命令保留但不再被前端调用）。

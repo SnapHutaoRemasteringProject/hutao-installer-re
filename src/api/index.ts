@@ -1,8 +1,8 @@
-﻿import { invoke, listen } from './tauri'
-import type { Config, Mirror, Patch } from './types'
+import { invoke, listen } from './tauri'
+import type { Config, InstallKind, Mirror, MirrorChyanLatest, Patch } from './types'
 import type { UnlistenFn } from './tauri'
 
-export type { Config, Mirror, Patch }
+export type { Config, InstallKind, Mirror, MirrorChyanLatest, Patch }
 export { invoke, listen }
 export type { UnlistenFn }
 
@@ -19,15 +19,30 @@ export function isOversea(): Promise<boolean> {
   return invoke<boolean>('generic_is_oversea')
 }
 
-let patchCache: Patch | null = null
+const patchCache = new Map<InstallKind, Patch>()
 
-/** 原 bundle: `D()`，带模块级缓存与两条错误。 */
-export async function getPatch(): Promise<Patch> {
-  if (patchCache) return patchCache
-  const patch = await invoke<Patch | null>('generic_get_patch')
+/**
+ * 安装包补丁（`?type=installer` 对应 Installer 版），按类型分别缓存。
+ * 原 bundle: `D()`（只支持 MSIX），这里扩展成两种安装包。
+ */
+export async function getPatch(kind: InstallKind = 'msix'): Promise<Patch> {
+  const cached = patchCache.get(kind)
+  if (cached) return cached
+  const patch = await invoke<Patch | null>('get_patch', { kind })
   if (!patch) throw Error('Failed to fetch patch data')
   if (!patch.mirrors) throw Error('Invalid patch data')
-  return (patchCache = patch)
+  patchCache.set(kind, patch)
+  return patch
+}
+
+/** 指定安装包类型的已安装版本；未安装时为 null。 */
+export function getInstalledVersion(kind: InstallKind): Promise<string | null> {
+  return invoke<string | null>('get_installed_version', { kind })
+}
+
+/** Mirror酱最新版本；`cdk` 为空时只返回版本，不返回下载地址。 */
+export function mirrorchyanLatest(kind: InstallKind, cdk: string): Promise<MirrorChyanLatest> {
+  return invoke<MirrorChyanLatest>('mirrorchyan_latest', { kind, cdk })
 }
 
 export function needSelfUpdate(): Promise<boolean> {
@@ -111,16 +126,23 @@ export function headPackage(url: string): Promise<string | null> {
  * 下载 / 运行环境
  * ------------------------------------------------------------------ */
 
-export function checkTempPackageValid(sha256: string): Promise<boolean> {
-  return invoke<boolean>('check_temp_package_valid', { sha256 })
+export function checkTempPackageValid(sha256: string, kind: InstallKind): Promise<boolean> {
+  return invoke<boolean>('check_temp_package_valid', { sha256, kind })
 }
 
 /**
  * `id` 是一个 uuid v4 字符串，同时作为进度事件名（`event.listen(id, ...)`）。
  * 进度 payload: `[已下载字节, 总字节]`。
+ *
+ * `multiThread` 为 `false` 时走单连接下载（Mirror酱 不支持分片并发）。
  */
-export function downloadPackage(mirrorUrl: string, id: string): Promise<void> {
-  return invoke<void>('download_package', { mirrorUrl, id })
+export function downloadPackage(
+  url: string,
+  id: string,
+  kind: InstallKind,
+  multiThread: boolean,
+): Promise<void> {
+  return invoke<void>('download_package', { url, id, kind, multiThread })
 }
 
 export function checkVcrt(): Promise<boolean> {
@@ -151,9 +173,24 @@ export function removeOutdatedPackage(): Promise<void> {
 
 /**
  * `id` 同上；进度 payload: 单个数字（部署百分比 0..100）。
+ * `isUpdate` 为真时 Installer 会带 `/UPDATE` 静默更新。
  */
-export function installPackage(sha256: string, id: string, offlineMode: boolean): Promise<boolean> {
-  return invoke<boolean>('install_package', { sha256, id, offlineMode })
+export function installPackage(
+  sha256: string,
+  id: string,
+  offlineMode: boolean,
+  kind: InstallKind,
+  isUpdate: boolean,
+  createShortcut: boolean,
+): Promise<boolean> {
+  return invoke<boolean>('install_package', {
+    sha256,
+    id,
+    offlineMode,
+    kind,
+    isUpdate,
+    createShortcut,
+  })
 }
 
 export function createDesktopLnk(): Promise<void> {
@@ -180,7 +217,8 @@ export function extractPackage(): Promise<void> {
   return invoke<void>('extract_package')
 }
 
-export function launchAndExit(): Promise<void> {
-  return invoke<void>('launch_and_exit')
+/** 启动已安装的 Snap Hutao（MSIX：AUMID；Installer：注册表里的安装目录）。 */
+export function launchAndExit(kind: InstallKind): Promise<void> {
+  return invoke<void>('launch_and_exit', { kind })
 }
 
