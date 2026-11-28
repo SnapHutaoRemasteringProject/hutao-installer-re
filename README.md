@@ -30,6 +30,7 @@
 
 ```
 .
+├── .github/workflows/       # CI：构建 / 测试 / NuGet 发布
 ├── index.html, package.json, rsbuild.config.ts, tsconfig.json
 ├── src/                     # Vue 3 + TypeScript 前端（由 bundle 还原）
 │   ├── App.vue              # 主界面 + 状态机
@@ -142,6 +143,15 @@ dotnet pack packaging\Snap.Hutao.Remastered.Deployment.Runtime\Snap.Hutao.Remast
 产物：`packaging/Snap.Hutao.Remastered.Deployment.Runtime/bin/Release/Snap.Hutao.Remastered.Deployment.Runtime.<version>.nupkg`。
 包内布局与上游一致：`lib/net10.0-windows10.0.26100.0/Snap.Hutao.Remastered.Deployment.exe`。
 版本号默认取 `src-tauri/tauri.conf.json` 的 `version`（当前 `2.1.0`），可用 `-Version` 覆盖。
+
+## CI/CD
+
+| 工作流 | 触发 | 内容 |
+| --- | --- | --- |
+| `.github/workflows/ci.yml` | push `main` / PR / 手动 | `npm ci` → 前端类型检查 → IPC 契约校验 → 前端构建 → `cargo test` → release 构建 → manifest 校验 → 打 NuGet 包并上传 artifact |
+| `.github/workflows/publish.yml` | push `main` / 手动 | 构建并打包，推送 nupkg 到 nuget.org（需配置 `NUGET_API_KEY` secret，重复版本自动跳过） |
+
+发布新版本时先递增 `src-tauri/tauri.conf.json` 的 `version`，NuGet 包版本会自动跟随。
 
 ## 功能对照
 

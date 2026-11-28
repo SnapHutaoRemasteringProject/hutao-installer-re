@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type-check frontend
+        run: npm run typecheck
+
+      - name: Verify IPC contract
+        run: python tools/verify_contract.py
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build release binary
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol
+
+      - name: Verify embedded manifest
+        run: python tools/verify_manifest.py src-tauri/target/release/hutao-installer.exe
+
+      - name: Stage deployment exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item src-tauri/target/release/hutao-installer.exe dist/Snap.Hutao.Remastered.Deployment.exe -Force
+
+      - name: Pack NuGet package
+        shell: pwsh
+        run: ./scripts/pack.ps1 -Configuration Release
+
+      - name: Upload NuGet package
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-package
+          path: packaging/Snap.Hutao.Remastered.Deployment.Runtime/bin/Release/*.nupkg
+          if-no-files-found: error
+          retention-days: 7

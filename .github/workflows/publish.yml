@@ -1,0 +1,92 @@
+name: Publish NuGet Package
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: publish-nuget
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build release binary
+        run: cargo build --manifest-path src-tauri/Cargo.toml --release --features custom-protocol
+
+      - name: Stage deployment exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item src-tauri/target/release/hutao-installer.exe dist/Snap.Hutao.Remastered.Deployment.exe -Force
+
+      - name: Pack NuGet package
+        shell: pwsh
+        run: ./scripts/pack.ps1 -Configuration Release
+
+      - name: Upload NuGet package
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-package
+          path: packaging/Snap.Hutao.Remastered.Deployment.Runtime/bin/Release/*.nupkg
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Check NuGet API key
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          if (-not $env:NUGET_API_KEY) {
+            throw 'NUGET_API_KEY secret is not configured. Add it in Settings > Secrets and variables > Actions.'
+          }
+
+      - name: Publish to NuGet
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          $nupkg = Get-ChildItem "packaging/Snap.Hutao.Remastered.Deployment.Runtime/bin/Release/*.nupkg" |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $nupkg) { throw 'No .nupkg found to publish.' }
+          dotnet nuget push $nupkg.FullName `
+            --source https://api.nuget.org/v3/index.json `
+            --api-key $env:NUGET_API_KEY `
+            --skip-duplicate
