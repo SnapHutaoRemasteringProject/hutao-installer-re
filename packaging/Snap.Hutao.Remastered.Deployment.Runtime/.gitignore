@@ -1,0 +1,8 @@
+.vs/
+bin/
+obj/
+
+*.user
+
+# 由 scripts/pack.ps1 从 dist/ 复制，打包时生成
+Snap.Hutao.Remastered.Deployment.exe

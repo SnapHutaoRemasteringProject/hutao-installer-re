@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuSpecFile>Snap.Hutao.Remastered.Deployment.Runtime.nuspec</NuSpecFile>
+    <Platforms>x64</Platforms>
+
+    <!-- 版本与 src-tauri/tauri.conf.json 保持一致，可由 scripts/pack.ps1 -Version 覆盖 -->
+    <DeploymentVersion Condition="'$(DeploymentVersion)' == ''">2.1.0</DeploymentVersion>
+    <Version>$(DeploymentVersion)</Version>
+    <NuspecProperties>version=$(DeploymentVersion);commit=$(SourceRevisionId)</NuspecProperties>
+  </PropertyGroup>
+
+</Project>

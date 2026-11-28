@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
+  <metadata>
+    <id>Snap.Hutao.Remastered.Deployment.Runtime</id>
+    <version>$version$</version>
+    <authors>SnapHutaoRemasteringProject</authors>
+    <developmentDependency>true</developmentDependency>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <license type="expression">MIT</license>
+    <licenseUrl>https://licenses.nuget.org/MIT</licenseUrl>
+    <projectUrl>https://github.com/SnapHutaoRemasteringProject/hutao-installer-re</projectUrl>
+    <description>Deployment tool for Snap.Hutao Remastered</description>
+    <repository type="git" url="https://github.com/SnapHutaoRemasteringProject/hutao-installer-re" commit="$commit$" />
+  </metadata>
+  <files>
+    <file src="Snap.Hutao.Remastered.Deployment.exe" target="lib/net10.0-windows10.0.26100.0/Snap.Hutao.Remastered.Deployment.exe"/>
+  </files>
+</package>

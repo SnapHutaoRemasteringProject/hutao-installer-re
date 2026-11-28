@@ -24,7 +24,7 @@
 | MSIX Identity | `E8B6E2B3-D2A0-4435-A81D-2A16AAF405C8` |
 | 包族名 / AUMID | `…_k3erpsn8bwzzy` / `shell:AppsFolder\…!App` |
 | 主程序 / 安装包 | `Snap.Hutao.Remastered.exe` / `Snap.Hutao.Remastered.msix` |
-| 产品 | `Snap.Hutao.Remastered.Deployment` 2.0.2，identifier `org.snaphutaorp.remastered.deployment` |
+| 产品 | `Snap.Hutao.Remastered.Deployment` 2.1.0，identifier `org.snaphutaorp.remastered.deployment` |
 
 ## 目录
 
@@ -58,7 +58,9 @@
 │       └── utils/{cert,font,hash,process,shell,version}.rs
 ├── analysis/                # 逆向记录 + 迁移记录（08、09、10）
 ├── original/                # 分析样本与提取产物（历史）
+├── packaging/               # NuGet 打包工程（Snap.Hutao.Remastered.Deployment.Runtime）
 ├── scripts/build.ps1        # 一键构建
+├── scripts/pack.ps1         # 一键打 NuGet 包
 └── tools/                   # 提取/校验脚本（可复现）
 ```
 
@@ -107,7 +109,7 @@ cargo build --release --features custom-protocol
 
 > ⚠️ **自更新会替换构建产物**：启动时若远端安装器版本更高，程序会下载官方
 > `Snap.Hutao.Remastered-<ver>-Setup.exe` 覆盖自身并重启（原程序行为）。
-> 本仓库版本已对齐当前发布版 `2.0.2`，正常不会触发；若把版本改小，运行一次后
+> 本仓库版本（`2.1.0`）高于当前发布版 `2.0.2`，正常不会触发；若把版本改小，运行一次后
 > `target/release/hutao-installer.exe` 会被官方安装器替换，重新 `cargo build` 即可恢复。
 
 命令行（与原始 `cli::arg::Command` 对应）：
@@ -117,6 +119,29 @@ Snap.Hutao.Remastered.Deployment.exe install     # 安装
 Snap.Hutao.Remastered.Deployment.exe update      # 更新
 Snap.Hutao.Remastered.Deployment.exe --offline   # 离线模式
 ```
+
+## NuGet 打包
+
+`packaging/Snap.Hutao.Remastered.Deployment.Runtime` 与上游 `Snap.Hutao.Deployment`
+仓库的 `Snap.Hutao.Remastered.Deployment.Runtime` 打包工程结构一致：把构建出来的
+`Snap.Hutao.Remastered.Deployment.exe` 原样放进 NuGet 包，包 id 保持
+`Snap.Hutao.Remastered.Deployment.Runtime`，供主程序以 NuGet 依赖的方式携带安装器。
+
+```powershell
+# 先构建再打包
+pwsh -File scripts\pack.ps1 -Build
+
+# 复用 dist/ 里已有的 exe（版本号自动读取 src-tauri/tauri.conf.json）
+pwsh -File scripts\pack.ps1
+
+# 手工等价步骤
+Copy-Item dist\Snap.Hutao.Remastered.Deployment.exe packaging\Snap.Hutao.Remastered.Deployment.Runtime\
+dotnet pack packaging\Snap.Hutao.Remastered.Deployment.Runtime\Snap.Hutao.Remastered.Deployment.Runtime.csproj -c Release
+```
+
+产物：`packaging/Snap.Hutao.Remastered.Deployment.Runtime/bin/Release/Snap.Hutao.Remastered.Deployment.Runtime.<version>.nupkg`。
+包内布局与上游一致：`lib/net10.0-windows10.0.26100.0/Snap.Hutao.Remastered.Deployment.exe`。
+版本号默认取 `src-tauri/tauri.conf.json` 的 `version`（当前 `2.1.0`），可用 `-Version` 覆盖。
 
 ## 功能对照
 
