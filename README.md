@@ -149,7 +149,7 @@ dotnet pack packaging\Snap.Hutao.Remastered.Deployment.Runtime\Snap.Hutao.Remast
 | 工作流 | 触发 | 内容 |
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | push `main` / PR / 手动 | `npm ci` → 前端类型检查 → IPC 契约校验 → 前端构建 → `cargo test` → release 构建 → manifest 校验 → 打 NuGet 包并上传 artifact |
-| `.github/workflows/publish.yml` | push `main` / 手动 | 构建并打包，推送 nupkg 到 nuget.org（需配置 `NUGET_API_KEY` secret，重复版本自动跳过） |
+| `.github/workflows/publish.yml` | push `main` / 手动 | 构建并打包，通过 NuGet Trusted Publishing（OIDC 换取临时密钥）推送到 nuget.org；重复版本自动跳过 |
 
 发布新版本时先递增 `src-tauri/tauri.conf.json` 的 `version`，NuGet 包版本会自动跟随。
 

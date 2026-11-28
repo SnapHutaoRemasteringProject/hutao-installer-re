@@ -12,8 +12,11 @@ concurrency:
 jobs:
   publish:
     runs-on: windows-latest
+    # 与 nuget.org Trusted Publishing 策略中的 Environment 保持一致
+    environment: NUGET_API_KEY
     permissions:
       contents: read
+      id-token: write # 允许 GitHub 签发 OIDC token
     timeout-minutes: 60
 
     steps:
@@ -68,19 +71,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Check NuGet API key
-        shell: pwsh
-        env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
-        run: |
-          if (-not $env:NUGET_API_KEY) {
-            throw 'NUGET_API_KEY secret is not configured. Add it in Settings > Secrets and variables > Actions.'
-          }
+      - name: NuGet login (OIDC → temp API key)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: nahida-mouo
 
       - name: Publish to NuGet
         shell: pwsh
-        env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
         run: |
           $nupkg = Get-ChildItem "packaging/Snap.Hutao.Remastered.Deployment.Runtime/bin/Release/*.nupkg" |
             Sort-Object LastWriteTime -Descending |
@@ -88,5 +86,5 @@ jobs:
           if (-not $nupkg) { throw 'No .nupkg found to publish.' }
           dotnet nuget push $nupkg.FullName `
             --source https://api.nuget.org/v3/index.json `
-            --api-key $env:NUGET_API_KEY `
+            --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" `
             --skip-duplicate
