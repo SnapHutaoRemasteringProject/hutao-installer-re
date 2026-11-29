@@ -20,7 +20,7 @@
 | 帐号服务 | `https://homa.snaphutaorp.org`（备 `homa.hutaorp.org`），`/Passport/v2/*` |
 | 分发 API | `https://api.snaphutaorp.org`（备 `api.hutaorp.org`），`/patch/hutao`、`?type=installer` |
 | 安装包托管 | `https://package.snaphutaorp.org/Publish/…appinstaller` |
-| Sentry | `…@o4510769861820416.ingest.us.sentry.io/4510844382871552` |
+| Sentry | `…@o4510769861820416.ingest.us.sentry.io/4512513793130496`（项目 `snap-hutao-installer`） |
 | MSIX Identity | `E8B6E2B3-D2A0-4435-A81D-2A16AAF405C8` |
 | 包族名 / AUMID | `…_k3erpsn8bwzzy` / `shell:AppsFolder\…!App` |
 | 主程序 / 安装包 | `Snap.Hutao.Remastered.exe` / `Snap.Hutao.Remastered.msix` |
@@ -263,3 +263,19 @@ Mirror酱 的改造。
 原项目为 MIT（DGP-Studio）。本重建同为 MIT，见 [LICENSE](LICENSE)。
 仓库不包含 Snap Hutao 的 MSIX 安装包、Microsoft 字体文件等第三方专有二进制；
 `src-tauri/assets/*.cer` 是公开发布的根证书。
+
+## Sentry
+
+崩溃与错误上报到 `snap-hutao-installer` 项目（`snaphutaoremasteringproject` 组织），
+与 Remastered 主程序的 `snap-hutao-remastered` 项目相互独立。
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `SENTRY_DSN` | 覆盖内置 DSN，便于本地调试或自建部署 |
+| `SENTRY_ENVIRONMENT` | 事件环境标签，release 构建默认 `production`，debug 构建默认 `development` |
+| `SENTRY_RELEASE` | 构建期写入的 release 名称，未设置时回退为 `hutao-installer@<版本>` |
+
+release 构建保留行号信息（`[profile.release] debug = 1`），符号在同目录的
+`hutao_installer.pdb`。`ci.yml` 与 `publish.yml` 在构建后用组织 secret
+`SENTRY_API_TOKEN` 执行 `sentry-cli debug-files upload --include-sources`，
+保证线上堆栈能解析出函数名、行号与源码上下文。

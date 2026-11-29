@@ -354,6 +354,20 @@ fn startup_checks() {
     }
 }
 
+/// Sentry 环境：`SENTRY_ENVIRONMENT` 优先，未设置时按构建类型区分。
+fn sentry_environment() -> String {
+    std::env::var("SENTRY_ENVIRONMENT")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(debug_assertions) {
+                "development".to_owned()
+            } else {
+                "production".to_owned()
+            }
+        })
+}
+
 fn main() {
     // 命令行（`install` / `update` / `--offline`），与原程序的 `cli::arg::Command` 对应。
     // 解析失败（例如内部参数 -sic）时回退到默认值，不阻塞 GUI 启动。
@@ -381,14 +395,21 @@ fn main() {
         }
     }
 
-    let _guard = sentry::init((
-        api::SENTRY_DSN,
-        sentry::ClientOptions {
-            release: sentry::release_name!(),
-            auto_session_tracking: false,
-            ..Default::default()
-        },
-    ));
+    let mut sentry_options = sentry::ClientOptions::new()
+        .maybe_release(sentry::release_name!())
+        .environment(sentry_environment())
+        .auto_session_tracking(false);
+    // 非法/缺失的 DSN 不应让安装器崩溃：解析失败时退回内置默认值。
+    sentry_options.dsn = api::sentry_dsn()
+        .parse()
+        .ok()
+        .or_else(|| api::SENTRY_DSN.parse().ok());
+    if sentry_options.release.is_none() {
+        sentry_options.release = Some(
+            format!("{}@{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).into(),
+        );
+    }
+    let _guard = sentry::init(sentry_options);
     sentry::capture_message("HutaoInstaller started", sentry::Level::Info);
 
     // WebView2 启动参数（原程序同样注入这些开关；二进制中还有一段 14 字节的

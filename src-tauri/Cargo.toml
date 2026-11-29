@@ -23,7 +23,7 @@ regex = "1.11.2"
 reqwest = { version = "0.12.23", features = ["json", "stream", "native-tls"] }
 rfd = "0.15.4"
 semver = "1.0.27"
-sentry = { version = "0.42.0", features = ["backtrace", "contexts", "panic", "debug-images", "anyhow"] }
+sentry = { version = "0.49", features = ["backtrace", "contexts", "panic", "debug-images", "anyhow"] }
 serde = { version = "1.0.225", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = "0.10"
@@ -52,6 +52,9 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 panic = "abort"
+# 保留行号信息（符号在 PDB 中），CI 会把 PDB 上传到 Sentry，
+# 这样生产堆栈才能解析出可读的函数名和源码行。
+debug = 1
 strip = true
 
 

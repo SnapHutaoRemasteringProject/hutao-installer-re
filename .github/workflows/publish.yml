@@ -18,6 +18,11 @@ jobs:
       contents: read
       id-token: write # 允许 GitHub 签发 OIDC token
     timeout-minutes: 60
+    env:
+      # 组织级 secret；缺失时跳过符号上传，不影响发布。
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_API_TOKEN }}
+      SENTRY_ORG: snaphutaoremasteringproject
+      SENTRY_PROJECT: snap-hutao-installer
 
     steps:
       - name: Checkout
@@ -58,6 +63,16 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item src-tauri/target/release/hutao-installer.exe dist/Snap.Hutao.Remastered.Deployment.exe -Force
+
+      - name: Install Sentry CLI
+        run: npm install --global @sentry/cli
+
+      - name: Upload debug symbols to Sentry
+        if: env.SENTRY_AUTH_TOKEN != ''
+        run: >
+          sentry-cli debug-files upload
+          --include-sources --wait
+          src-tauri/target/release
 
       - name: Pack NuGet package
         shell: pwsh

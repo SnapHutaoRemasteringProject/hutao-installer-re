@@ -16,6 +16,11 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 60
+    env:
+      # 组织级 secret；fork PR 无权限时为空，上传步骤自动跳过。
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_API_TOKEN }}
+      SENTRY_ORG: snaphutaoremasteringproject
+      SENTRY_PROJECT: snap-hutao-installer
 
     steps:
       - name: Checkout
@@ -62,6 +67,16 @@ jobs:
 
       - name: Verify embedded manifest
         run: python tools/verify_manifest.py src-tauri/target/release/hutao-installer.exe
+
+      - name: Install Sentry CLI
+        run: npm install --global @sentry/cli
+
+      - name: Upload debug symbols to Sentry
+        if: env.SENTRY_AUTH_TOKEN != '' && github.event_name != 'pull_request'
+        run: >
+          sentry-cli debug-files upload
+          --include-sources --wait
+          src-tauri/target/release
 
       - name: Stage deployment exe
         shell: pwsh

@@ -56,6 +56,11 @@ try {
 
     Write-Host '==> npm install'
     npm install --no-audit --no-fund
+
+    # dist/ 会作为前端资源被内嵌进二进制；先删掉上一次构建复制过来的 exe，
+    # 否则它会被打进下一个二进制，导致体积逐次膨胀。
+    Remove-Item "$root\dist\Snap.Hutao.Remastered.Deployment.exe" -Force -ErrorAction SilentlyContinue
+
     Write-Host '==> npm run build'
     npm run build
 

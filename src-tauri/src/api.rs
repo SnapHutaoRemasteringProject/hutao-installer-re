@@ -26,9 +26,18 @@ pub const API_BASE_BACKUP: &str = "https://api.hutaorp.org";
 pub const PACKAGE_BASE: &str = "https://package.snaphutaorp.org";
 pub const PACKAGE_CHANNEL: &str = "Publish";
 
-/// Sentry（Remastered 项目沿用）。
+/// Sentry 项目 `snap-hutao-installer` 的默认 DSN（运行时可用同名环境变量覆盖）。
 pub const SENTRY_DSN: &str =
-    "https://87c60195ae5a60f0038387547f7cd034@o4510769861820416.ingest.us.sentry.io/4510844382871552";
+    "https://0b8010b194979c206636f951a035db6a@o4510769861820416.ingest.us.sentry.io/4512513793130496";
+
+/// 运行时解析 DSN：`SENTRY_DSN` 优先，便于本地调试或自建部署。
+pub fn sentry_dsn() -> String {
+    std::env::var("SENTRY_DSN")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| SENTRY_DSN.to_owned())
+}
+
 /// VC++ 运行库下载地址。
 pub const VCRT_URL: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 /// WebView2 引导程序地址。
