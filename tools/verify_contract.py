@@ -13,6 +13,11 @@ import os
 import re
 import sys
 
+# 英文 Windows（如 GitHub Actions 的 cp1252 控制台）无法编码中文输出，
+# 会以 UnicodeEncodeError 让脚本失败；统一改成 UTF-8 输出。
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
 TAURI_SRC = os.path.join(ROOT, "src-tauri", "src", "main.rs")
